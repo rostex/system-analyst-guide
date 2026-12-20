@@ -1,0 +1,97 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; base-uri 'none'; form-action 'none'">
+<title>Проверка Confluence · Analyst Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6fb;color:#1b2943;font:14px/1.5 system-ui}header{background:white;border-bottom:1px solid #dce2ee;display:flex;align-items:center;gap:10px;padding:14px 4%;font-size:17px}svg{background:#5148e4;border-radius:9px;padding:6px;width:33px;height:33px}small,p,summary{color:#586986;font-size:13px}header small{margin-left:auto;background:#e5f6ef;color:#106346;padding:5px 12px;border-radius:18px}main{max-width:860px;margin:30px auto;padding:0 16px}h1{font-size:26px;letter-spacing:-.7px;margin:0}h2{margin:0;font-size:17px}section{background:white;border:1px solid #dce2ee;border-radius:12px;margin:18px 0;padding:20px 23px}label{display:block;font-weight:600;font-size:13px;min-width:0}input,select,button,textarea{font:inherit;color:inherit;background:white;border:1px solid #c6d1e5;border-radius:7px;padding:9px 11px}input,select,textarea{width:100%;margin-top:6px;font-weight:400}input:focus,select:focus{outline:2px solid #b7b2ff}button,summary{cursor:pointer}button{font-size:13px;font-weight:600}button:hover{background:#efefff}button:disabled{opacity:.5;cursor:default}#run{background:#5046dc;color:white;border:0;padding:11px 18px}.row{display:flex;align-items:center;gap:12px;margin-top:14px}.row>*{flex:1}fieldset{border:0;margin:0;padding:0;min-width:0}.line{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 0;border-bottom:1px solid #ebedf5;flex-wrap:wrap}.line:last-child{border:0;padding-bottom:0}.line:first-child{padding-top:0}output{display:block;overflow-wrap:anywhere;background:#f6f7fc;padding:10px;border-radius:6px;color:#495777;font:13px/1.6 monospace;margin:12px 0}#err,.bad{color:#a02d25}.ok{color:#087455}#hint{background:#eeefff;color:#37358b;padding:12px;border-radius:6px}textarea{height:155px;font:13px/1.5 monospace}details{margin-top:13px}summary{color:#493fce}#err:empty,[hidden]{display:none}p{margin:8px 0}@media(max-width:620px){.row{display:block}.row label{margin-top:10px}}
+</style>
+<header><svg viewBox="0 0 24 24" stroke="white" stroke-width="1.8" stroke-linejoin="round" fill="none"><path d="M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg><b>Analyst Studio</b><small>Только чтение</small></header>
+<main><h1>Проверка подключения к Confluence</h1><p>Проверяем доступ из этого браузера. Страница и вложения останутся без изменений.</p>
+<section><form id="form" autocomplete="off"><fieldset id="controls">
+<label>Ссылка на доступную страницу или базовый адрес Confluence
+<input type="url" id="link" required spellcheck="false" placeholder="https://wiki.example.org/confluence/pages/viewpage.action?pageId=12345"></label>
+<div class="row"><label>Версия API<select id="api"><option value="dc">Data Center / Server</option><option value="cloud">Cloud · API v2</option></select></label><label>ID страницы<input id="pid" inputmode="numeric" placeholder="Из ссылки или вручную" pattern="[0-9]+"></label></div>
+<details><summary>Как взять адрес из Postman?</summary><p>Из URL запроса …/confluence/rest/api/content/12345 возьмите адрес до /rest/api и ID 12345. Можно вставить весь этот URL. Для ссылок без номера страницы укажите базовый адрес и ID отдельно. Короткие ссылки не раскрываются.</p></details>
+<div class="row"><label>Авторизация<select id="auth"><option value="session">Сеанс браузера · попробовать сначала</option><option value="password" id="pwMode">Basic · логин и пароль</option><option value="none">Без авторизации</option><option value="bearer">Bearer · персональный токен</option><option value="basic">Basic · логин и API-токен</option></select></label><label id="userBox" hidden>Логин / email<input id="login" autocomplete="off"></label><label id="tokenBox" hidden><span id="secretLabel">Токен без префикса</span><input id="token" type="password" autocomplete="new-password" placeholder="Не вводите пароль"></label></div>
+<p id="authNote"></p><output id="dest">Здесь появится точный адрес GET-запроса</output><p id="err" role="alert"></p>
+</fieldset><div class="line"><small>Только HTTPS · без перехода на другие адреса</small><button id="run">Проверить чтение</button></div></form></section>
+<section><div class="line"><h2>Результаты</h2><button id="copy" disabled>Скопировать отчёт</button></div>
+<div id="results" aria-live="polite"></div><p id="hint">Сначала откройте страницу Confluence в этом же профиле браузера.</p>
+<details id="details"><summary>Посмотреть обезличенный отчёт</summary><textarea readonly id="report"></textarea></details>
+<p>В отчёте только режим проверки и результаты. Адрес, номер страницы, имена, токен и содержимое в него не входят.</p></section>
+<details><summary>Какие данные запрашиваются?</summary><p>По кнопке выполняется GET одной страницы с версией и телом Storage. При успехе выполняется GET списка вложений с лимитом 1, без скачивания файлов. Браузер может предварительно выполнить OPTIONS. Ответы обрабатываются в памяти. Нет внешних библиотек и фоновых запросов.</p></details>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),labels=['Страница через REST API','Номер версии','Содержимое Storage','Список вложений'], status=[];
+function row(i,v,cls=''){
+ status[i]=v;const item=$('results').children[i];item.lastChild.className=cls;item.lastChild.textContent=v
+}
+labels.forEach(name=>{let d=document.createElement('div');d.className='line';d.append(name,document.createElement('b'));$('results').append(d)})
+function reset(){labels.forEach((_,i)=>row(i,'Не проверено'));$('report').value='';$('copy').disabled=true;$('copy').textContent='Скопировать отчёт';$('err').textContent='';$('hint').textContent='Проверяйте только знакомый адрес Confluence, к которому у вас есть доступ.'}
+function target(){
+ const u=new URL($('link').value.trim()),cloud=$('api').value==='cloud';
+ if(u.protocol!=='https:'||u.username||u.password)throw Error('Укажите HTTPS-адрес без логина и пароля.');
+ const path=u.pathname.replace(/\/+$/,''),match=path.match(/\/(?:rest\/api\/content|api\/v2\/pages|pages)\/(\d+)(?:\/|$)/);
+ const found=u.searchParams.get('pageId')||match?.[1],id=$('pid').value.trim()||found;
+ if(!/^\d+$/.test(id||''))throw Error('Нужен числовой ID страницы. Введите его отдельно или используйте ссылку с pageId.');
+ if(found&&id!==found)throw Error('ID в ссылке и в поле отличаются. Очистите поле ID для автоматического выбора.');
+ let ctx=path.split(/\/(?:spaces|pages|display|rest\/api|api\/v2|x)(?:\/|$)/)[0];
+ if(cloud&&!ctx)ctx='/wiki';
+ const base=u.origin+ctx+(cloud?'/api/v2/pages/':'/rest/api/content/')+id;
+ return {page:base+(cloud?'?body-format=storage':'?expand=version,body.storage'),files:base+(cloud?'/attachments':'/child/attachment')+'?limit=1'}
+}
+function refresh(){
+ reset();
+ $('pwMode').disabled=$('api').value==='cloud';
+ if($('pwMode').disabled&&$('auth').value==='password')$('auth').value='session';
+ const mode=$('auth').value,pw=mode==='password',secret=pw||['basic','bearer'].includes(mode);
+ $('secretLabel').textContent=pw?'Пароль':'Токен без префикса';
+ $('token').placeholder=pw?'Пароль Confluence':'Не вводите пароль';
+ $('userBox').hidden=!pw&&mode!=='basic';$('tokenBox').hidden=!secret;$('login').required=pw||mode==='basic';$('token').required=secret;
+ $('authNote').textContent=pw?'Сверьте HTTPS-адрес с Postman. Пароль передаётся выбранному серверу, очищается при запуске и не включается в отчёт.':secret?'Проверьте домен назначения ниже. Используйте только разрешённый корпоративной политикой токен для этого сервера. Поле очистится при запуске.':'Сеанс может быть недоступен из локального файла, даже если вы вошли в Confluence.';
+ try{const t=target();$('dest').textContent='GET '+t.page+'\nGET '+t.files;$('dest').style.whiteSpace='pre-wrap'}
+ catch(e){$('dest').textContent=$('link').value?(e instanceof TypeError?'Проверьте ссылку':e.message):'Здесь появится точный адрес GET-запроса'}
+}
+$('controls').oninput=e=>{if(['link','api','auth'].includes(e.target.id))$('token').value='';if(e.target.id==='link'&&/\.atlassian\.net\//i.test(e.target.value))$('api').value='cloud';refresh()}
+refresh()
+async function read(url,options,i){
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),15000);
+ try{
+ const r=await fetch(url,{...options,signal:ctl.signal});
+ if(!r.ok){row(i,'HTTP '+r.status,'bad');throw Error(({401:'Сервер запросил авторизацию. Сверьте способ входа с Postman.',403:'Доступ запрещён. Проверьте права и политику сервера.',404:'Проверьте ID, базовый путь, версию API и доступ к странице.'})[r.status]||'Сервер вернул ошибку HTTP.')}
+ let data;try{data=await r.json()}catch{row(i,'HTTP '+r.status+' · не JSON','bad');throw Error('Получен не JSON. Возможна страница входа SSO или неверный адрес API.')}
+ return data
+ }catch(e){
+ if(ctl.signal.aborted||e instanceof TypeError){row(i,ctl.signal.aborted?'Тайм-аут':'Нет доступа к ответу','bad');throw Error('Причина не установлена. Возможны CORS, перенаправление на вход, сеть, VPN, сертификат или политика браузера. Проверьте F12 → Console и Network. В отчёт можно добавить только название ошибки, без URL и заголовков.')}
+ throw e
+ }finally{clearTimeout(timer)}
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault();reset();let t;try{t=target()}catch(err){$('err').textContent=err instanceof TypeError?'Проверьте ссылку':err.message;return}
+ const auth=$('auth').value,headers={Accept:'application/json'};
+ if(auth==='password'&&$('api').value!=='dc')return;
+ if(['basic','password','bearer'].includes(auth)){
+ if(auth!=='bearer'&&$('login').value.includes(':')){$('err').textContent='В логине Basic нельзя использовать двоеточие.';return}
+ let token=auth==='password'?$('token').value:$('token').value.trim();if(!token||auth!=='password'&&/[^!-~]/.test(token)){$('err').textContent='Проверьте токен. Вставьте только значение без префикса.';return}
+ headers.Authorization=auth==='bearer'?'Bearer '+token:'Basic '+btoa(Array.from(new TextEncoder().encode($('login').value+':'+token),x=>String.fromCharCode(x)).join(''))
+ }
+ $('token').value='';$('controls').disabled=$('run').disabled=true;
+ const options={method:'GET',headers,credentials:auth==='session'?'include':'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
+ $('hint').textContent='Запрашиваем страницу…';row(0,'Проверяем…')
+ try{
+ const d=await read(t.page,options,0)
+ if(!d?.id||String(d.id)!==new URL(t.page).pathname.split('/').pop()||($('api').value==='dc'&&d.type!=='page')){row(0,'Неожиданный JSON','bad');throw Error('Ответ не соответствует выбранной странице. Проверьте версию API.')}
+ row(0,'Доступна','ok')
+ const version=Number.isInteger(d.version?.number),body=typeof d.body?.storage?.value==='string'
+ row(1,version?'Получен':'Не получен',version?'ok':'bad');row(2,body?(d.body.storage.value?'Получено':'Получено пустое тело'):'Нет поля Storage',body?'ok':'bad')
+ row(3,'Проверяем…');$('hint').textContent='Читаем список вложений…'
+ const a=await read(t.files,options,3)
+ if(!Array.isArray(a?.results)){row(3,'Неожиданный JSON','bad');throw Error('Не удалось распознать список вложений.')}
+ row(3,'Доступен','ok');$('hint').textContent=version&&body?'Чтение доступно в выбранном режиме. Возможность записи не проверялась.':'Страница доступна, но часть данных не получена.'
+ }catch(err){$('hint').textContent=err.message}
+ finally{
+ delete headers.Authorization;$('controls').disabled=$('run').disabled=false;
+ $('report').value=['Analyst Studio · проверка чтения 1.1','Запуск · '+(location.protocol==='file:'?'локальный файл':'браузер'),'API · '+$('api').value,'Режим · '+auth,...labels.map((l,i)=>l+' · '+status[i]),'Запись не проверялась'].join('\n');$('copy').disabled=false
+ }}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('report').value);$('copy').textContent='Скопировано'}catch{$('details').open=true;$('report').select();$('copy').textContent='Нажмите Ctrl+C'}}
+</script></html>
