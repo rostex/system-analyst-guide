@@ -2654,6 +2654,33 @@ body:has(#fieldSuggestions:not([hidden])) #appHint:is([data-tone=warning],[data-
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Both layers wrap identically, including when a column is resized or a branch opens. */
+#editor .desc-wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
+#editor tbody td .desc-wrap textarea[data-key=desc],
+#editor tbody td .desc-wrap span {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 32px;
+  height: auto;
+  margin: 0;
+  padding: 5px 8px;
+  border-width: 1px;
+  font: 13px/18px var(--font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+  overflow: hidden;
+}
+#editor .desc-wrap span { visibility: hidden; border: 1px solid transparent; }
+#editor .desc-wrap span::after { content: "\200b"; }
+#schemaDialog { width: min(540px, 94vw); max-height: 85vh; overflow: auto; }
+#schemaField { font: 600 13px var(--mono); overflow-wrap: anywhere; }
+#schemaDetails { display: grid; grid-template-columns: minmax(90px, 34%) 1fr; font-size: 13px; }
+#schemaDetails > * { margin: 0; padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#schemaDetails dt { color: var(--muted); padding-right: 12px; }
+#schemaDetails dd { font: 12px/1.6 var(--mono); white-space: pre-wrap; }
 #docStrip,#docTabs,.docTab,#docNotice{display:flex;align-items:center;gap:4px}
 #docStrip{flex:none;align-items:flex-start;margin-top:9px;border-bottom:1px solid var(--line)}
 #docStrip:not([hidden])+.project-toolbar{padding-top:0}
@@ -2862,6 +2889,12 @@ body:has(#fieldSuggestions:not([hidden])) #appHint:is([data-tone=warning],[data-
   <p id="typeDefaultsStatus" role="status" aria-live="polite"></p>
 </dialog>
 
+<dialog id="schemaDialog" aria-labelledby="schemaTitle">
+  <div class="dialog-heading"><h2 id="schemaTitle">Параметры XSD</h2></div>
+  <p id="schemaField"></p>
+  <dl id="schemaDetails"></dl>
+  <form method="dialog" class="dialog-actions"><button autofocus>Закрыть</button></form>
+</dialog>
 <dialog id="aboutDialog" aria-labelledby="aboutTitle"><div class="about-heading"><h2 id="aboutTitle">DTO Builder <span class="version-pill">v2.8.0</span></h2><button type="button" class="dialog-close" aria-label="Закрыть" data-hint="Закрыть" onclick="document.getElementById('aboutDialog').close()"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 <p class="about-intro">DTO Builder — автономный редактор запросов и ответов API. По одному описанию полей он создаёт примеры данных в JSON и XML, а также таблицу для Confluence.</p>
 <div class="about-features">
@@ -3159,7 +3192,7 @@ function maskParts(mask) {
   let parts = [],
     i = 0;
   while (i < mask.length) {
-    let m = /^(yyyy|MM|dd|HH|mm|ss|SSS|XXX|XX|X)/.exec(mask.slice(i));
+    let m = /^(yyyy|MM|dd|HH|mm|ss|S{1,9}|XXX|XX|X)/.exec(mask.slice(i));
     if (m) {
       parts.push([m[0], true]);
       i += m[0].length;
@@ -3188,8 +3221,8 @@ function dateValid(mask, t, v) {
         ? '(' +
           (x === 'yyyy'
             ? '\\d{4}'
-            : x === 'SSS'
-              ? '\\d{3}'
+            : x.startsWith('S')
+              ? '\\d{' + x.length + '}'
               : x === 'X'
                 ? 'Z|[+-]\\d{2}(?:\\d{2})?'
                 : x === 'XX'
@@ -3234,6 +3267,11 @@ function dateValue(n, t, v, p, r) {
   if (v === null) {
     let d = new Date();
     if (r) d = new Date(d.getTime() - Math.floor(Math.random() * 365 * 86400000));
+    const offset = n.xml && effective.match(/([+-])(\d{2}):(\d{2})$/);
+    if (offset) {
+      const minutes = (Number(offset[2])*60 + Number(offset[3])) * (offset[1] === '-' ? -1 : 1);
+      d = new Date(d.getTime() + minutes*60000);
+    }
     let pad = (x, l = 2) => String(x).padStart(l, '0'),
       a = {
         yyyy: pad(d.getUTCFullYear(), 4),
@@ -3248,12 +3286,52 @@ function dateValue(n, t, v, p, r) {
         XXX: 'Z',
       };
     v = maskParts(effective)
-      .map(([x, k]) => (k ? a[x] : x))
+      .map(([x, k]) => {
+        if (!k) return x;
+        return x.startsWith('S') ? a.SSS.padEnd(x.length,'0').slice(0,x.length) : a[x];
+      })
       .join('');
   }
   if (mask !== 'none' && !dateValid(mask, t, v)) fail(p, 'значение не соответствует формату ' + mask);
   return v;
 }
+// Use the same calendar checks for XSD samples and ordinary date masks.
+const xsdDateMasks = {date:'yyyy-MM-dd','date-time':"yyyy-MM-dd'T'HH:mm:ss",time:'HH:mm:ss'};
+function xsdDateFormat(type,value,stamp = false) {
+  const zone = value.match(/(Z|[+-]\d{2}:\d{2})$/)?.[0] || '';
+  if (stamp && !zone) return null;
+  if (zone && zone !== 'Z') {
+    const [h,m] = zone.slice(1).split(':').map(Number);
+    if (h > 14 || m > 59 || (h === 14 && m)) return null;
+  }
+  const local = value.slice(0,value.length-zone.length);
+  const fraction = type === 'date' ? '' : local.match(/\.\d+$/)?.[0] || '';
+  const base = xsdDateMasks[type];
+  if (!dateValid(base,type,local.slice(0,local.length-fraction.length))) return null;
+  const digits = fraction ? '.' + 'S'.repeat(Math.min(9,fraction.length-1)) : '';
+  return base + digits + (zone === 'Z' ? "'Z'" : zone);
+}
+
+function chooseXsdDateFormat(type,rules,sample,stamp) {
+  if (sample) return xsdDateFormat(type,sample,stamp);
+  const base = xsdDateMasks[type];
+  if (rules.pattern === undefined) return base + (stamp ? "'Z'" : '');
+  const probe = {date:'2026-07-15','date-time':'2026-07-15T12:34:56',time:'12:34:56'}[type];
+  const zones = stamp ? ['Z','+00:00'] : ['','Z','+00:00'];
+  for (const match of rules.pattern.matchAll(/([+-]\d{2}:\d{2})/g)) zones.push(match[1]);
+  const patterns = [rules.pattern,...JSON.parse(rules.inheritedPatterns || '[]')].map(xsdPattern);
+  for (const width of type === 'date' ? [0] : [0,3,1,2,4,5,6,7,8,9]) {
+    for (const zone of zones) {
+      const value = probe + (width ? '.' + '123456789'.slice(0,width) : '') + zone;
+      if (patterns.every(pattern => pattern.test(value))) {
+        const format = xsdDateFormat(type,value,stamp);
+        if (format) return format;
+      }
+    }
+  }
+  return null;
+}
+
 // Parameters are staged in the dialog. Commit all changes as one undo step.
 const parameterNames = {range:'Количество элементов',decimal:'Параметры decimal',format:'Формат даты и времени'};
 function parameterButton(p,kind,key,text) {
@@ -3672,6 +3750,64 @@ function focusName(p) {
   document.querySelector(`#editor [data-path="${p}"][data-key="name"]`)?.focus();
 }
 
+// Older builds appended schema notes to desc. Project data stays untouched on display.
+function fieldDescription(n) {
+  if (!n.xml || n.xml.separateDescription || !n.desc) return n.desc;
+  const text = n.children.find(c => c.xml?.kind === 'text');
+  const facets = n.xsd || text?.xsd || {};
+  const notes = new Set();
+  if (n.xml.type) notes.add('Тип: ' + n.xml.type);
+  if (n.xml.kind === 'attribute') notes.add('Атрибут XML');
+  for (const [key,value] of Object.entries(facets)) {
+    for (const item of Array.isArray(value) ? value : [value]) notes.add(key + '=' + item);
+  }
+  const parts = n.desc.split('; ');
+  const matched = parts.some(part => notes.has(part));
+  return parts.filter(part => {
+    if (notes.has(part)) return false;
+    if (matched && n.xml.kind === 'text' && /^Тип: [\w.:-]+$/.test(part)) return false;
+    if (/^xs:[a-zA-Z]+$/.test(part) && (matched || part === n.xml.type)) return false;
+    return true;
+  }).join('; ');
+}
+
+function showFieldSchema(path,button) {
+  const menu = button.closest('.row-menu');
+  menu.open = false;
+  menu.querySelector('summary').focus({preventScroll:true});
+  const [list,index] = locate(path), field = list[index], xml = field.xml;
+  $('schemaField').textContent = fieldPath(path);
+  const body = $('schemaDetails');
+  body.replaceChildren();
+  function add(label,value) {
+    if (value == null || value === '') return;
+    const term = document.createElement('dt'), detail = document.createElement('dd');
+    term.textContent = label;
+    detail.textContent = value;
+    body.append(term,detail);
+  }
+  add('В XML', {text:'Текст элемента',attribute:'Атрибут',element:'Элемент'}[xml.kind]);
+  add('Тип XSD',xml.type);
+  if (xml.base !== xml.type) add('Базовый тип',xml.base);
+  add('Пространство имён',xml.ns);
+  add('Кратность',multiplicity(field));
+  if (dateFormats[baseType(field.type)]) add('Формат примера',dateMask(field));
+  if (field.condition && field.req === 'Условно') add('Условие',field.condition);
+  const labels = {
+    pattern:'Шаблон', enumeration:'Допустимые значения', minLength:'Мин. длина', maxLength:'Макс. длина',
+    length:'Длина', minInclusive:'Минимум включительно', maxInclusive:'Максимум включительно',
+    minExclusive:'Минимум исключительно', maxExclusive:'Максимум исключительно',
+    totalDigits:'Всего цифр', fractionDigits:'Знаков после запятой', fixed:'Фиксированное значение',
+    inheritedPatterns:'Унаследованные шаблоны', whiteSpace:'Пробельные символы'
+  };
+  for (const [key,value] of Object.entries(field.xsd || {}))
+    add(labels[key] || key,Array.isArray(value) ? value.join(', ') : value);
+  add('По умолчанию',xml.default);
+  add('Допускает nil',xml.nillable);
+  add('Состав типа',xml.members);
+  if (fieldDescription(field) !== field.desc) add('До разделения',field.desc);
+  $('schemaDialog').showModal();
+}
 // ===== 06. Editor and documentation rendering =====
 
 function tableHeader(edit, d) {
@@ -3698,7 +3834,13 @@ function fieldNameCells(n, p, l, d, edit, i, ns) {
     : `<tr><td rowspan="${size(n)}" colspan="${has ? 1 : d - l}">${esc(n.name)}</td>${has ? `<td colspan="${d - l - 1}"></td>` : ''}`;
 }
 function fieldDescriptionCell(n, p, edit) {
-  return `<td class="desc-cell">${edit ? `<textarea data-path="${p}" data-key="desc" placeholder="Описание" aria-label="${esc(fieldLabel(p, 'desc'))}" onchange="change('${p}','desc',this.value)">${esc(n.desc)}</textarea>` : esc(n.desc) + (n.req === 'Условно' && n.condition ? (n.desc ? ' — ' : '') + 'Условие обязательности: ' + esc(n.condition) : '')}</td>`;
+  const desc = fieldDescription(n);
+  if (!edit) {
+    const condition = n.req === 'Условно' && n.condition ? (desc ? ' — ' : '') + 'Условие обязательности: ' + n.condition : '';
+    return `<td class="desc-cell">${esc(desc + condition)}</td>`;
+  }
+  return `<td class="desc-cell"><div class="desc-wrap"><textarea rows="1" data-path="${p}" data-key="desc" placeholder="Описание" aria-label="${esc(fieldLabel(p, 'desc'))}" onchange="change('${p}','desc',this.value)">
+${esc(desc)}</textarea><span aria-hidden="true">${esc(desc)}</span></div></td>`;
 }
 function fieldExampleCells(n,p,edit) {
   const array = n.type.startsWith('array[') && n.type !== 'array[object]';
@@ -3736,16 +3878,18 @@ function clearObjectExample(p) {
 const rowActions = Object.entries({
   dup: ['Дублировать поле', '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'],
   dictionary: ['Добавить в словарь полей', '<path d="M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 1-2-2V4zm2 13h12M12 8v6M9 11h6"/>'],
+  schema: ['Параметры XSD', '<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>'],
   up: ['Переместить вверх', '<path d="M12 19V5m-6 6 6-6 6 6"/>'],
   down: ['Переместить вниз', '<path d="M12 5v14m-6-6 6 6 6-6"/>'],
   del: ['Удалить поле', '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/>'],
 });
 function fieldActions(n, p, i, ns) {
   const buttons = rowActions.map(([action, [label, icon]]) => {
+    if (action === 'schema' && !n.xml) return '';
     const dictionary = action === 'dictionary';
-    const click = dictionary ? `fieldDictionaryFromRow('${p}')` : `act('${p}','${action}')`;
+    const click = action === 'schema' ? `showFieldSchema('${p}',this)` : dictionary ? `fieldDictionaryFromRow('${p}')` : `act('${p}','${action}')`;
     const disabled = action === 'up' ? i === 0 : action === 'down' ? i === ns.length - 1 : null;
-    const state = disabled === null ? '' : disabled ? 'disabled ' : ' ';
+    const state = action === 'schema' ? 'aria-haspopup="dialog" ' : disabled === null ? '' : disabled ? 'disabled ' : ' ';
     const size = dictionary ? ' width="19" height="19"' : '';
     const svg = `<svg${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`;
     return `<button ${state}onclick="${click}" aria-label="${label}">${svg}<span>${label}</span></button>`;
@@ -4536,12 +4680,14 @@ function scalar(n, t, e, p) {
     case 'date':
     case 'date-time':
     case 'time':
-      if (t === 'date-time' && n.xml && n.xsd?.pattern && v && n.format === "yyyy-MM-dd'T'HH:mm:ssXXX" &&
-          /\.\d{1,3}Z$/.test(v)) {
-        dateValue(n,t,v.replace(/\.\d{1,3}Z$/, 'Z'),p,r);
-        return v;
-      }
-      v = dateValue(n, t, v, p, r);
+      if (n.xml) {
+        // The auto-selected mask sets the output style. Manual examples may use
+        // any precision and zone accepted by both the XSD type and its pattern.
+        if (v === null || (n.xml.dateFormat && n.xml.dateFormat !== n.format))
+          v = dateValue(n,t,v,p,r);
+        if (!xsdDateFormat(t,v,n.xml.base === 'xs:dateTimeStamp'))
+          fail(p,'дата или время не соответствует типу XSD');
+      } else v = dateValue(n,t,v,p,r);
       if (n.xsd) checkXsdExample(n.xsd,t,v,p);
       return v;
     case 'uuid':
@@ -6027,7 +6173,7 @@ function xsdSchema(texts) {
       if (e === 'positiveInteger') info.facets.minInclusive = '1';
       if (e === 'nonPositiveInteger') info.facets.maxInclusive = '0';
       if (e === 'negativeInteger') info.facets.maxInclusive = '-1';
-      info.notes.push('xs:' + e);
+      info.base = 'xs:' + e;
       return;
     }
     visit(e, () => {
@@ -6060,11 +6206,11 @@ function xsdSchema(texts) {
         } else if (['attributeGroup','simpleContent','complexContent','extension','restriction','simpleType'].includes(k)) {
           expand(x,info,occurs);
         } else if (k === 'list' || k === 'union') {
-          info.notes.push(k + ': ' + (attr(x,'itemType') || attr(x,'memberTypes') || x.outerHTML));
+          info.members = k + ': ' + (attr(x,'itemType') || attr(x,'memberTypes') || x.outerHTML);
           warnings.add('list и union представлены строками');
         } else if (x.hasAttribute('value')) {
           const value = attr(x,'value');
-          info.notes.push(k + '=' + value);
+          bytes += k.length + value.length;
           if (k === 'enumeration') enums.push(value);
           else if (k === 'pattern') patterns.push(value);
           else info.facets[k] = value;
@@ -6096,13 +6242,9 @@ function xsdSchema(texts) {
     const type = isType ? def : attr(def,'type') ? resolve(def,'type',attr(def,'type')) :
       children(def).find(x => ['simpleType','complexType'].includes(x.localName));
     if (type) expand(type,info);
-    if (def.hasAttribute('type') && typeof type !== 'string') info.notes.push('Тип: ' + attr(def,'type'));
     for (const child of children(def)) {
       if (['unique','key','keyref','alternative'].includes(child.localName))
         warnings.add('Не перенесено: xs:' + child.localName);
-    }
-    if (def.localName === 'attribute') {
-      info.notes.unshift('Атрибут XML');
     }
     const textContent = info.fields.length > 0 && info.type !== 'object';
     let base = textContent ? 'object' : info.type;
@@ -6110,40 +6252,46 @@ function xsdSchema(texts) {
     let sample = e.getAttribute('fixed') ?? def.getAttribute('fixed') ??
       e.getAttribute('default') ?? def.getAttribute('default') ?? info.sample ?? '';
     if (base === 'boolean' && ['0','1'].includes(sample)) sample = String(sample === '1');
-    for (const k of ['fixed','default','nillable']) {
-      const v = e.getAttribute(k) ?? def.getAttribute(k);
-      if (v !== null) info.notes.push(k + '=' + v);
-    }
     if (r.hi > 1 && !types.includes('array[' + base + ']')) base = ['float','double'].includes(base) ? 'number' : 'string';
-    const desc = info.notes.filter(Boolean).join('; ');
-    bytes += desc.length + sample.length + name.length + r.choice.length;
+    const desc = [...new Set(info.notes.filter(Boolean))].join('\n');
+    bytes += desc.length + (info.members?.length || 0) + sample.length + name.length + r.choice.length;
     if (bytes > limits.importBytes) throw Error('Слишком большой объём данных после раскрытия ссылок');
     const n = node(name,r.hi > 1 ? 'array[' + base + ']' : base,base === 'object' ? '' : sample,desc,info.fields);
     const attribute = def.localName === 'attribute';
     const schema = def.ownerDocument.documentElement;
     const qualified = def.parentElement === schema || entries.includes(def) ||
       (attr(def,'form') || attr(schema,attribute ? 'attributeFormDefault' : 'elementFormDefault')) === 'qualified';
-    n.xml = {kind:attribute ? 'attribute' : 'element', ns:qualified ? namespace(def) : '',
+    n.xml = {separateDescription:true, base:info.base, members:info.members,
+      default:e.getAttribute('default') ?? def.getAttribute('default') ?? undefined,
+      nillable:e.getAttribute('nillable') ?? def.getAttribute('nillable') ?? undefined,
+      kind:attribute ? 'attribute' : 'element', ns:qualified ? namespace(def) : '',
       type:attr(def,'type') || (isType ? name : ''), typeNS:typeof type === 'string' ? ns : type ? namespace(type) : ''};
     if (r.branches) {
       n.xml.branches = r.branches;
       n.xml.required = r.lo > 0;
     }
     if (textContent) {
-      const text = node('value',info.type,sample,desc);
+      const text = node('value',info.type,sample);
       const extension = type && typeof type !== 'string' &&
         children(type).find(c => c.localName === 'simpleContent');
       const baseName = extension && children(extension).find(c => c.hasAttribute('base'));
-      text.xml = {kind:'text', type:baseName ? attr(baseName,'base') : attr(def,'type')};
+      text.xml = {kind:'text', separateDescription:true, base:info.base, type:baseName ? attr(baseName,'base') : attr(def,'type')};
       configure(text,info.type);
       n.children.unshift(text);
     }
     n.req = r.choice ? 'Условно' : r.lo ? 'Да' : 'Нет';
     function configure(n,base) {
       if (dateFormats[base]) {
-        n.format = dateFormats[base].find(mask => sample && dateValid(mask,base,sample)) ||
-          (base === 'date-time' && info.facets.pattern?.includes('Z') ? "yyyy-MM-dd'T'HH:mm:ssXXX" : '') ||
-          ({date:'yyyy-MM-dd','date-time':"yyyy-MM-dd'T'HH:mm:ss",time:'HH:mm:ss'})[base];
+        const stamp = info.base === 'xs:dateTimeStamp';
+        let format;
+        try {
+          format = chooseXsdDateFormat(base,info.facets,sample,stamp);
+        } catch (error) {
+          warnings.add(error.message);
+        }
+        if (!format) warnings.add('Не удалось подобрать формат даты или времени для ' + name + '. Проверьте пример.');
+        n.format = format || xsdDateMasks[base] + (stamp ? "'Z'" : '');
+        n.xml.dateFormat = n.format;
       }
       if (base !== 'object') {
         if (e.hasAttribute('fixed') || def.hasAttribute('fixed')) info.facets.fixed = sample;
@@ -6991,7 +7139,10 @@ function checkTemplateExample(field, name) {
 }
 function applyTemplate(n, entry, fresh) {
   n.name=entry.name;
-  if (!n.desc.trim()) n.desc=entry.description;
+  if (!fieldDescription(n).trim() && entry.description) {
+    n.desc=entry.description;
+    if (n.xml) n.xml.separateDescription = true;
+  }
   if (fresh && entry.type) {
     Object.assign(n,normalizeTemplate(entry));
     n.mult=multiplicity(n);
@@ -7896,6 +8047,10 @@ switchOutput('json');
       const key = el.dataset.key;
       if (!['desc','example','name','condition'].includes(key) || el.readOnly) return;
       const [a, i] = locate(el.dataset.path);
+      if (key === 'desc') {
+        el.nextElementSibling.textContent = el.value;
+        if (a[i].xml) a[i].xml.separateDescription = true;
+      }
       a[i][key] = el.value;
       if (key === 'example') {
         delete a[i].explicitEmpty;
@@ -8812,7 +8967,7 @@ function showEntryForm(list,form,row){
     document.querySelectorAll('.row-menu[open]').forEach((x) => (x.open = false));
     if (!dialog.open) openLint('fields');
     else lintTab('fields');
-    prepare({ ...n, description: n.desc });
+    prepare({ ...n, description: fieldDescription(n) });
   };
   search.addEventListener('input', renderList);
   $('fieldDictionaryNew').addEventListener('click', () => {
